@@ -410,6 +410,7 @@ rf_final
 
 
 ```{r rf final fit}
+#| eval: false
 set.seed(2)
 
 rf_last_fit <- last_fit(
@@ -429,13 +430,13 @@ collect_metrics(rf_last_fit)
 ```
 
 ```{r}
-saveRDS(rf_last_fit, "rf_last_fit_compressed.rds", compress = "xz")
+#saveRDS(rf_last_fit, "rf_last_fit_compressed.rds", compress = "xz")
 ```
 
 ```{r}
 rf_last_fit <- readRDS("rf_last_fit_compressed.rds")
+collect_metrics(rf_last_fit)
 ```
-
 
 ```{r}
 rf_predictions <- collect_predictions(rf_last_fit)
@@ -498,6 +499,8 @@ rf_importance |>
   theme_minimal()
 ```
 ```{r}
+#| eval: false
+
 rf_saved <- list(
   tuning_results = rf_tuned,
   best_parameters = rf_best,
@@ -513,6 +516,8 @@ saveRDS(rf_saved, "rf_results.rds")
 ```
 
 ```{r}
+#| eval: false
+
 saveRDS(data_split, "data_split.rds")
 saveRDS(cv_folds, "cv_folds.rds")
 ```
@@ -545,7 +550,7 @@ rf_weighted_spec
 ```
 
 ```{r}
-cv_folds <- rsample::manual_rset(
+rf_cv_folds <- rsample::manual_rset(
   splits = rf_tuned$splits,
   ids = rf_tuned$id
 )
@@ -553,12 +558,13 @@ cv_folds <- rsample::manual_rset(
 
 
 ```{r}
+#| eval: false
 set.seed(2)
 
 rf_weighted_cv <- fit_resamples(
   rf_weighted_spec,
   damage_grade ~ .,
-  resamples = cv_folds,
+  resamples = rf_cv_folds,
   metrics = metric_set(f_meas, accuracy,bal_accuracy),
   control = control_resamples(save_pred = TRUE, verbose = TRUE, allow_par = FALSE)
 )
