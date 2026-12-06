@@ -216,7 +216,6 @@ saveRDS(lr_results, "lr_baseline_results.rds")
 
 We can use oversampling because of our uneven class distribution. Oversampling will help ensure that we have equal representation from each damage grade. 
 
-
 ```{r}
 library(themis) 
 
@@ -261,7 +260,6 @@ autoplot(lr_over_conf_mat, type = "heatmap")
 
 saveRDS(lr_over_results, "lr_oversampling_results.rds")
 ```
-
 
 ```{r}
 library(glmnet)
@@ -337,6 +335,41 @@ autoplot(lr_final_conf_mat, type = "heatmap")
 saveRDS(lr_tuned_results, "lr_tuned_oversampling_results.rds")
 ```
 
+Finally, we will evaluate the tuned multinomial logistic regression model on the test set.
+
+```{r}
+lr_test_results <- last_fit(
+  final_lr_workflow,
+  split = data_split,
+  metrics = metric_set(accuracy, bal_accuracy, f_meas)
+)
+
+collect_metrics(lr_test_results)
+
+lr_test_predictions <- collect_predictions(lr_test_results)
+
+lr_test_conf_mat <- conf_mat(
+  lr_test_predictions,
+  truth = damage_grade,
+  estimate = .pred_class
+)
+
+lr_test_conf_mat
+
+autoplot(lr_test_conf_mat, type = "heatmap")
+
+lr_test_recall <- lr_test_predictions %>%
+  group_by(damage_grade) %>%
+  summarise(
+    recall = mean(.pred_class == damage_grade),
+    observations = n(),
+    .groups = "drop"
+  )
+
+lr_test_recall
+
+saveRDS(lr_test_results, "lr_final_test_results.rds")
+```
 
 5. Random Forest 
 

@@ -1,0 +1,378 @@
+1. Load Data 
+```{r}
+# Import libraries
+set.seed(2)
+library(ggplot2)
+library(tidyverse)
+
+train_values <- read.csv("train_values.csv")
+train_labels <- read.csv("train_labels.csv")
+
+# Merge values and labels by building_id
+buildings <- merge(train_values, train_labels, by = "building_id")
+
+# Check dimensions
+dim(buildings)
+
+# Check for missing values
+colSums(is.na(buildings))
+
+# Change categorical values to factors
+categorical <- c(
+  "geo_level_1_id",
+  "land_surface_condition",
+  "foundation_type",
+  "roof_type",
+  "ground_floor_type",
+  "other_floor_type",
+  "position",
+  "plan_configuration",
+  "legal_ownership_status",
+  "damage_grade"
+)
+
+buildings[categorical] <- lapply(
+  buildings[categorical],
+  as.factor
+)
+
+summary(buildings)
+
+# Distribution of response variable
+ggplot(buildings, aes(x = damage_grade)) +
+  geom_bar() +
+  labs(
+    x = "Damage Grade",
+    y = "Count",
+    title = "Distribution of Damage Grade"
+  )
+```
+
+2. Numeric Features
+
+```{r}
+numeric_features <- c(
+  "count_floors_pre_eq",
+  "age",
+  "area_percentage",
+  "height_percentage",
+  "count_families"
+)
+
+plots <- purrr::map(numeric_features, function(feature) {
+  ggplot(buildings, aes(
+    x = .data[[feature]],
+    y = damage_grade
+  )) +
+    geom_jitter(alpha = 0.3, height = 0.1) +
+    labs(
+      x = feature,
+      y = "Damage grade",
+      title = paste("Damage grade vs", feature)
+    )
+})
+
+plots
+```
+
+### Inspect age
+```{r}
+
+table(buildings$age[buildings$age > 200])
+
+table(
+  extreme_age = buildings$age > 200,
+  damage_grade = buildings$damage_grade
+)
+
+# Filter buildings with age 995
+age_995 <- buildings[buildings$age == 995, ]
+
+
+age_995_sample <- age_995[
+  sample(nrow(age_995), 30),
+  c(
+    "age",
+    "damage_grade",
+    "geo_level_1_id",
+    "count_floors_pre_eq",
+    "area_percentage",
+    "height_percentage",
+    "foundation_type",
+    "roof_type",
+    "ground_floor_type",
+    "other_floor_type"
+  )
+]
+
+age_995_sample
+```
+
+
+3. Categorical Variables
+
+```{r}
+categorical_features <- c(
+  "land_surface_condition",
+  "foundation_type",
+  "roof_type",
+  "ground_floor_type",
+  "other_floor_type",
+  "position",
+  "plan_configuration",
+  "legal_ownership_status"
+)
+
+plots <- purrr::map(categorical_features, function(feature) {
+
+  ggplot(buildings, aes(
+    x = .data[[feature]],
+    fill = factor(damage_grade)
+  )) +
+    geom_bar(position = "fill") +
+    labs(
+      x = feature,
+      y = "Proportion",
+      fill = "Damage grade",
+      title = paste("Damage grade vs", feature)
+    ) +
+    coord_flip()
+
+})
+
+plots
+```
+
+### START MODELS
+
+4. Multinomial logistic regression 
+
+First, we will fit and evaluate a simple multi-class logistic regression model. 
+
+```{r}
+library(rsample)
+library(tidymodels)
+library(parsnip)
+
+buildings <- buildings %>%
+  select(-building_id, -geo_level_2_id, -geo_level_3_id) %>%
+  mutate(age = ifelse(age == 995, NA, age))
+
+data_split <- initial_split(
+  data = buildings,
+  prop = 0.60,
+  strata = damage_grade
+)
+
+train_data <- training(data_split)
+test_data <- testing(data_split)
+
+cv_folds <- vfold_cv(
+  train_data,
+  v = 10,
+  strata = damage_grade
+)
+
+lr_spec <- multinom_reg() %>% 
+  set_engine("nnet") %>%
+  set_mode("classification")
+
+lr_recipe <- recipe(damage_grade ~ ., data = train_data) %>%
+  step_impute_median(age)
+
+lr_workflow <- workflow() %>%
+  add_recipe(lr_recipe) %>%
+  add_model(lr_spec)
+
+lr_results <- fit_resamples(
+  lr_workflow,
+  resamples = cv_folds,
+  metrics = metric_set(accuracy, bal_accuracy, f_meas),
+  control = control_resamples(save_pred = TRUE)
+)
+
+lr_baseline_predictions <- collect_predictions(lr_results)
+
+lr_recall <- lr_baseline_predictions %>%
+  group_by(damage_grade) %>%
+  summarise(
+    recall = mean(.pred_class == damage_grade),
+    observations = n(),
+    .groups = "drop"
+  )
+
+lr_recall
+
+lr_baseline_conf_mat <- conf_mat(
+  lr_baseline_predictions,
+  truth = damage_grade,
+  estimate = .pred_class
+)
+
+lr_baseline_conf_mat
+
+autoplot(lr_baseline_conf_mat, type = "heatmap")
+
+saveRDS(lr_results, "lr_baseline_results.rds")
+```
+
+We can use oversampling because of our uneven class distribution. Oversampling will help ensure that we have equal representation from each damage grade. 
+
+
+```{r}
+library(themis) 
+
+lr_over_recipe <- recipe(damage_grade ~ ., data = train_data) %>%
+  step_impute_median(age) %>%
+  step_zv(all_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_upsample(damage_grade, over_ratio = 1)
+
+lr_over_workflow <- workflow() %>%
+  add_recipe(lr_over_recipe) %>%
+  add_model(lr_spec)
+
+lr_over_results <- fit_resamples(
+  lr_over_workflow,
+  resamples = cv_folds,
+  metrics = metric_set(accuracy, bal_accuracy, f_meas),
+  control = control_resamples(save_pred = TRUE)
+)
+
+lr_over_predictions <- collect_predictions(lr_over_results)
+
+lr_over_recall <- lr_over_predictions %>%
+  group_by(damage_grade) %>%
+  summarise(
+    recall = mean(.pred_class == damage_grade),
+    observations = n(),
+    .groups = "drop"
+  )
+
+lr_over_recall
+
+lr_over_conf_mat <- conf_mat(
+  lr_over_predictions,
+  truth = damage_grade,
+  estimate = .pred_class
+)
+
+lr_over_conf_mat
+
+autoplot(lr_over_conf_mat, type = "heatmap")
+
+saveRDS(lr_over_results, "lr_oversampling_results.rds")
+```
+
+
+```{r}
+library(glmnet)
+
+lr_tuned_spec <- multinom_reg(
+  penalty = tune(),
+  mixture = tune()
+) %>%
+  set_engine("glmnet") %>%
+  set_mode("classification")
+
+# Recipe with oversampling
+lr_tuned_recipe <- recipe(
+  damage_grade ~ .,
+  data = train_data
+) %>%
+  step_impute_median(age) %>%
+  step_zv(all_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_upsample(damage_grade, over_ratio = 1)
+
+lr_tuned_workflow <- workflow() %>%
+  add_recipe(lr_tuned_recipe) %>%
+  add_model(lr_tuned_spec)
+
+lr_grid <- grid_regular(
+  penalty(range = c(-4, 0)),
+  mixture(),
+  levels = c(4, 3)
+)
+
+lr_grid
+
+lr_tuned_results <- tune_grid(
+  lr_tuned_workflow,
+  resamples = cv_folds,
+  grid = lr_grid,
+  metrics = metric_set(accuracy, bal_accuracy, f_meas)
+)
+
+collect_metrics(lr_tuned_results)
+
+# Select best hyperparameters
+best_lr <- select_best(
+  lr_tuned_results,
+  metric = "f_meas"
+)
+
+best_lr
+
+final_lr_workflow <- finalize_workflow(
+  lr_tuned_workflow,
+  best_lr
+)
+
+# CV with best parameters as found in previous section
+lr_final_cv <- fit_resamples(
+  final_lr_workflow,
+  resamples = cv_folds,
+  metrics = metric_set(accuracy, bal_accuracy, f_meas), 
+  control = control_resamples(save_pred = TRUE)
+)
+
+lr_final_predictions <- collect_predictions(
+  lr_final_cv
+)
+
+lr_final_conf_mat <- lr_final_predictions %>% conf_mat(truth = damage_grade, estimate = .pred_class)
+
+lr_final_conf_mat
+
+autoplot(lr_final_conf_mat, type = "heatmap")
+saveRDS(lr_tuned_results, "lr_tuned_oversampling_results.rds")
+```
+
+```{r}
+## Final Test Evaluation
+
+lr_test_results <- last_fit(
+  final_lr_workflow,
+  split = data_split,
+  metrics = metric_set(accuracy, bal_accuracy, f_meas)
+)
+
+collect_metrics(lr_test_results)
+
+lr_test_predictions <- collect_predictions(lr_test_results)
+
+lr_test_conf_mat <- conf_mat(
+  lr_test_predictions,
+  truth = damage_grade,
+  estimate = .pred_class
+)
+
+lr_test_conf_mat
+
+autoplot(lr_test_conf_mat, type = "heatmap")
+
+lr_test_recall <- lr_test_predictions %>%
+  group_by(damage_grade) %>%
+  summarise(
+    recall = mean(.pred_class == damage_grade),
+    observations = n(),
+    .groups = "drop"
+  )
+
+lr_test_recall
+
+saveRDS(lr_test_results, "lr_final_test_results.rds")
+```
