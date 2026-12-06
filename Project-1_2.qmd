@@ -339,9 +339,24 @@ saveRDS(lr_tuned_results, "lr_tuned_oversampling_results.rds")
 
 
 5. Random Forest 
+
+```{r}
+library(tidymodels)
+library(future)
+library(ranger)
+
+available_cores <- parallelly::availableCores()
+rf_workers <- max(1, min(4, available_cores - 1))
+
+plan(sequential)
+rf_workers
+```
+
 ```{r}
 rf_spec <- rand_forest(mode = "classification", trees = tune(), min_n = tune(), mtry = tune()) |>
-  set_engine("ranger", importance = "impurity") 
+  set_engine("ranger", importance = "impurity", num.threads = rf_workers) 
+
+set.seed(2)
 
 rf_grid <- grid_random(
   trees(range = c(100L, 500L)),
@@ -355,6 +370,8 @@ rf_grid
 
 
 ```{r random forest tuning}
+#| eval: false
+
 set.seed(2)
 
 rf_tuned <- tune_grid(
@@ -363,10 +380,16 @@ rf_tuned <- tune_grid(
   resamples = cv_folds,
   grid = rf_grid,
   metrics = metric_set(f_meas, accuracy, bal_accuracy),
-  control = control_grid(save_pred = FALSE, verbose = TRUE
+  control = control_grid(save_pred = FALSE, verbose = TRUE, allow_par = FALSE
   )
 )
 ```
+
+```{r}
+#saveRDS(rf_tuned, "rf_tuned.rds")
+rf_tuned <- readRDS("rf_tuned.rds")
+```
+
 
 ```{r}
 show_best(rf_tuned, metric = "f_meas")
@@ -376,15 +399,15 @@ show_best(rf_tuned, metric = "f_meas")
 autoplot(rf_tuned)
 ```
 
-```{r}
-rf_best <- select_best(rf_tuned,metric = "f_meas")
-rf_best
-```
 
 ```{r}
+rf_best <- select_best(rf_tuned,metric = "f_meas")
+
 rf_final <- finalize_model(rf_spec,rf_best)
 rf_final
 ```
+
+
 
 ```{r rf final fit}
 set.seed(2)
@@ -400,6 +423,21 @@ collect_metrics(rf_last_fit)
 ```
 
 ```{r}
+#saveRDS(rf_last_fit, "rf_last_fit.rds")
+
+#rf_last_fit <- readRDS("rf_last_fit.rds")
+```
+
+```{r}
+saveRDS(rf_last_fit, "rf_last_fit_compressed.rds", compress = "xz")
+```
+
+```{r}
+rf_last_fit <- readRDS("rf_last_fit_compressed.rds")
+```
+
+
+```{r}
 rf_predictions <- collect_predictions(rf_last_fit)
 
 rf_recall <- rf_predictions |>
@@ -410,6 +448,14 @@ rf_recall <- rf_predictions |>
     .groups = "drop"
   )
 rf_recall
+
+rf_metrics <- metric_set(precision, recall)(
+  rf_predictions,
+  truth = damage_grade,
+  estimate = .pred_class,
+  estimator = "macro"
+)
+rf_metrics
 
 rf_confusion <- conf_mat(
   rf_predictions,
@@ -451,6 +497,27 @@ rf_importance |>
   ) +
   theme_minimal()
 ```
+```{r}
+rf_saved <- list(
+  tuning_results = rf_tuned,
+  best_parameters = rf_best,
+  final_spec = rf_final,
+  test_results = rf_last_fit,
+  macro_metrics = rf_metrics,
+  class_recall = rf_recall,
+  confusion_matrix = rf_confusion,
+  variable_importance = rf_importance
+)
+
+saveRDS(rf_saved, "rf_results.rds")
+```
+
+```{r}
+saveRDS(data_split, "data_split.rds")
+saveRDS(cv_folds, "cv_folds.rds")
+```
+
+
 ### Class-weighted Random Forest
 
 ```{r Class Weighted Random Forest}
@@ -462,13 +529,30 @@ class_weights <- as.numeric(
 )
 
 names(class_weights) <- names(class_counts)
+
+class_weights <- class_weights[
+  levels(train_data$damage_grade)
+]
+
 class_weights
 ```
 
 ```{r}
-rf_weighted_spec <- rand_forest(mode = "classification", trees = 440, min_n = 10, mtry = 12) |>
-  set_engine("ranger", class.weights = !!class_weights, importance = "none")
+rf_weighted_spec <- rand_forest(mode = "classification", trees = rf_best$trees, min_n = rf_best$min_n, mtry = rf_best$mtry) |>
+  set_engine("ranger", class.weights = !!class_weights, importance = "none", num.threads = rf_workers)
 
+rf_weighted_spec
+```
+
+```{r}
+cv_folds <- rsample::manual_rset(
+  splits = rf_tuned$splits,
+  ids = rf_tuned$id
+)
+```
+
+
+```{r}
 set.seed(2)
 
 rf_weighted_cv <- fit_resamples(
@@ -476,11 +560,19 @@ rf_weighted_cv <- fit_resamples(
   damage_grade ~ .,
   resamples = cv_folds,
   metrics = metric_set(f_meas, accuracy,bal_accuracy),
-  control = control_resamples(save_pred = TRUE, verbose = TRUE)
+  control = control_resamples(save_pred = TRUE, verbose = TRUE, allow_par = FALSE)
 )
+
+collect_metrics(rf_weighted_cv)
 ```
 
 ```{r}
+#saveRDS(rf_weighted_cv,"rf_weighted_cv.rds")
+```
+
+```{r}
+rf_weighted_cv <- readRDS("rf_weighted_cv.rds")
+
 collect_metrics(rf_weighted_cv)
 ```
 
